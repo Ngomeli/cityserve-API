@@ -1,4 +1,3 @@
-# app.py
 import hashlib
 import json
 import threading
@@ -53,9 +52,10 @@ class Service(db.Model):
         }
 
 def compute_etag(service: Service) -> str:
-    # strong ETag derived from representation
+    """Strong ETag derived from the resource representation."""
     rep = f"{service.id}|{service.name}|{service.category}|{service.address}|{service.lat}|{service.lng}|{service.phone}|{service.updated_at.timestamp() if service.updated_at else ''}"
-    return 'W/"' + hashlib.sha256(rep.encode('utf-8')).hexdigest() + '"'
+    # Strong ETag format: "<hash>"
+    return '"' + hashlib.sha256(rep.encode('utf-8')).hexdigest() + '"'
 
 with app.app_context():
     db.create_all()
@@ -66,9 +66,11 @@ clients_lock = threading.Lock()
 
 @sock.route(f"{API_PREFIX}/updates")
 def updates(ws):
+    # On connect: register client
     with clients_lock:
         clients.add(ws)
     try:
+        # Keep connection open; we don't expect to receive messages from client
         while True:
             msg = ws.receive()
             if msg is None:
@@ -221,7 +223,23 @@ def delete_service(service_id: int):
 
 # ----------------------- GraphQL (Ariadne) -----------------------
 from ariadne import QueryType, make_executable_schema, gql, graphql_sync
-from ariadne.constants import ExplorerGraphiQL
+
+# Import GraphiQL/Explorer UI for GET route
+try:
+    from ariadne.explorer import ExplorerGraphiQL
+    def graphiql_html():
+        return ExplorerGraphiQL().html(None)
+except Exception:
+    # Fallback minimal HTML if Explorer is unavailable
+    def graphiql_html():
+        return """<!doctype html>
+<html>
+  <head><meta charset="utf-8"><title>GraphQL</title></head>
+  <body>
+    <h1>GraphQL</h1>
+    <p>POST queries to this same URL with JSON body: {"query": "..."}.</p>
+  </body>
+</html>"""
 
 type_defs = gql('''
     type Service {
@@ -270,41 +288,3 @@ def resolve_services(*_, limit=50, offset=0, category=None):
 @query.field('service')
 def resolve_service(*_, id):
     s = Service.query.get(id)
-    return s.to_dict() if s else None
-
-schema = make_executable_schema(type_defs, query)
-
-@app.route(f"{API_PREFIX}/graphql", methods=['GET'])
-def graphql_playground():
-    # Serve GraphiQL (Explorer)
-    html = ExplorerGraphiQL().html(None)
-    return html, 200, {"Content-Type": "text/html"}
-
-@app.route(f"{API_PREFIX}/graphql", methods=['POST'])
-def graphql_server():
-    data = request.get_json()
-    success, result = graphql_sync(
-        schema,
-        data,
-        context_value={'request': request},
-    )
-    status_code = 200 if 'errors' not in result else 400
-    resp = make_response(jsonify(result), status_code)
-    return apply_common_headers(resp)
-
-# ----------------------- Root -----------------------
-@app.get('/')
-def root():
-    return jsonify({
-        'message': 'CityServe API',
-        'version': 'v1',
-        'resources': {
-            'list_services': f'{API_PREFIX}/services',
-            'graphql': f'{API_PREFIX}/graphql',
-            'ws_updates': f'{API_PREFIX}/updates'
-        }
-    })
-
-if __name__ == '__main__':
-    # Dev server
-    app.run(debug=True)
